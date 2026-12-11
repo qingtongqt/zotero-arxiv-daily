@@ -141,6 +141,7 @@ def glob_match(path:str, pattern:str) -> bool:
 
 def send_email(config:DictConfig, html:str):
     sender = config.email.sender
+    username = config.email.get("username") or sender
     receiver = config.email.receiver
     password = config.email.sender_password
     smtp_server = config.email.smtp_server
@@ -166,6 +167,6 @@ def send_email(config:DictConfig, html:str):
             logger.debug(f"Failed to use SSL. {e}\nTry to use plain text.")
             server = smtplib.SMTP(smtp_server, smtp_port)
 
-    server.login(sender, password)
+    server.login(username, password)
     server.sendmail(sender, [receiver], msg.as_string())
     server.quit()

@@ -186,6 +186,36 @@ def test_send_email_falls_back_to_plain(config, monkeypatch):
     assert len(sent) == 1
 
 
+def test_send_email_custom_username(config, monkeypatch):
+    logins = []
+    sent = []
+
+    class RecordingSMTP(make_stub_smtp(sent)):
+        def login(self, user, password):
+            logins.append((user, password))
+
+    monkeypatch.setattr(smtplib, "SMTP", RecordingSMTP)
+    config.email.sender = "onboarding@resend.dev"
+    config.email.username = "resend"
+    send_email(config, "<html>resend</html>")
+    assert logins == [("resend", "test")]
+    assert sent[0][0] == "onboarding@resend.dev"
+
+
+def test_send_email_defaults_username_to_sender(config, monkeypatch):
+    logins = []
+    sent = []
+
+    class RecordingSMTP(make_stub_smtp(sent)):
+        def login(self, user, password):
+            logins.append((user, password))
+
+    monkeypatch.setattr(smtplib, "SMTP", RecordingSMTP)
+    config.email.username = None
+    send_email(config, "<html>default</html>")
+    assert logins == [("test@example.com", "test")]
+
+
 # ---------------------------------------------------------------------------
 # extract_tex_code_from_tar
 # ---------------------------------------------------------------------------

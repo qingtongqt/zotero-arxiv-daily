@@ -17,6 +17,7 @@ source:
 
 email:
   sender: ??? # The email account of the SMTP server that sends you email. Example: abc@qq.com
+  username: null # Optional SMTP login username. Defaults to email.sender if null (set to "resend" for Resend SMTP).
   receiver: ??? # The email account that receives the paper list. Example: abc@outlook.com
   smtp_server: ??? # The SMTP server that sends the email. Ask your email provider (Gmail, QQ, Outlook, ...) for its SMTP server. Example: smtp.qq.com
   smtp_port: ??? # The port of SMTP server. Example: 465
