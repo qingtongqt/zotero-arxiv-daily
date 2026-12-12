@@ -85,6 +85,45 @@ def test_invalid_api_mode_falls_back_to_abstract(llm_params):
     assert paper.generate_tldr(make_stub_openai_client(), llm_params) == paper.abstract
 
 
+@pytest.mark.parametrize(
+    ("api_mode", "base_url", "expected_url", "expected_header"),
+    [
+        ("anthropic", "https://api.anthropic.com/v1/", "https://api.anthropic.com/v1/messages", ("x-api-key", "sk-ant-test")),
+        ("anthropic_bearer", "https://cf.api.fan", "https://cf.api.fan/v1/messages", ("authorization", "Bearer sk-ant-test")),
+    ],
+)
+def test_anthropic_modes_request_messages_endpoint(
+    llm_params, monkeypatch, api_mode, base_url, expected_url, expected_header
+):
+    from types import SimpleNamespace
+    import httpx
+
+    captured = {}
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        captured["url"] = url
+        captured["json"] = json
+        captured["headers"] = headers
+        return SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"content": [{"type": "text", "text": "Anthropic summary"}]},
+        )
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    client = SimpleNamespace(api_key="sk-ant-test", base_url=base_url)
+    llm_params["api_mode"] = api_mode
+    llm_params["generation_kwargs"]["model"] = "claude-haiku-4-5"
+    paper = make_sample_paper()
+
+    assert paper.generate_tldr(client, llm_params) == "Anthropic summary"
+    assert captured["url"] == expected_url
+    header_key, header_val = expected_header
+    assert captured["headers"][header_key] == header_val
+    assert captured["headers"]["anthropic-version"] == "2023-06-01"
+    assert "system" in captured["json"]
+    assert all(m["role"] != "system" for m in captured["json"]["messages"])
+
+
 # ---------------------------------------------------------------------------
 # generate_affiliations
 # ---------------------------------------------------------------------------

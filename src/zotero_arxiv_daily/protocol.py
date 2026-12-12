@@ -2,11 +2,54 @@ from dataclasses import dataclass
 from typing import Optional, TypeVar
 from datetime import datetime
 import re
+import httpx
 import tiktoken
 from openai import OpenAI
 from loguru import logger
 import json
 RawPaperItem = TypeVar('RawPaperItem')
+
+
+def _request_anthropic(
+    openai_client: OpenAI,
+    generation_kwargs: dict,
+    messages: list[dict],
+    use_bearer: bool = False,
+) -> str:
+    """Call an Anthropic /v1/messages endpoint using either x-api-key or Bearer auth."""
+    base_url = str(getattr(openai_client, "base_url", "") or "https://api.anthropic.com").rstrip("/")
+    endpoint = f"{base_url}/messages" if base_url.endswith("/v1") else f"{base_url}/v1/messages"
+
+    system_parts = [m["content"] for m in messages if m.get("role") == "system" and m.get("content")]
+    chat_messages = [
+        {"role": m["role"], "content": m["content"]}
+        for m in messages
+        if m.get("role") != "system"
+    ]
+
+    payload = {"messages": chat_messages, **generation_kwargs}
+    payload.setdefault("max_tokens", 4096)
+    if system_parts:
+        payload["system"] = "\n\n".join(system_parts)
+
+    api_key = getattr(openai_client, "api_key", "") or ""
+    headers = {
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+    }
+    if use_bearer:
+        headers["authorization"] = f"Bearer {api_key}"
+    else:
+        headers["x-api-key"] = api_key
+
+    response = httpx.post(endpoint, json=payload, headers=headers, timeout=60.0)
+    response.raise_for_status()
+    data = response.json()
+    return "".join(
+        block.get("text", "")
+        for block in data.get("content", [])
+        if block.get("type") == "text"
+    )
 
 
 def _request_llm(openai_client: OpenAI, llm_params: dict, messages: list[dict]) -> str:
@@ -30,9 +73,17 @@ def _request_llm(openai_client: OpenAI, llm_params: dict, messages: list[dict]) 
         )
         return response.output_text
 
+    if api_mode in ("anthropic", "anthropic_bearer"):
+        return _request_anthropic(
+            openai_client,
+            generation_kwargs,
+            messages,
+            use_bearer=(api_mode == "anthropic_bearer"),
+        )
+
     raise ValueError(
         f"Unsupported llm.api_mode: {api_mode}. "
-        "Expected 'chat_completion' or 'response'."
+        "Expected 'chat_completion', 'response', 'anthropic', or 'anthropic_bearer'."
     )
 
 
