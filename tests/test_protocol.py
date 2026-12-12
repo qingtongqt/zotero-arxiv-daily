@@ -85,6 +85,34 @@ def test_invalid_api_mode_falls_back_to_abstract(llm_params):
     assert paper.generate_tldr(make_stub_openai_client(), llm_params) == paper.abstract
 
 
+def _anthropic_ok_response(text="Anthropic summary", status_code=200, headers=None):
+    from types import SimpleNamespace
+    import httpx
+
+    def raise_for_status():
+        if status_code >= 400:
+            request = httpx.Request("POST", "https://example.invalid/v1/messages")
+            raise httpx.HTTPStatusError(
+                f"HTTP {status_code}", request=request, response=httpx.Response(status_code, request=request)
+            )
+
+    return SimpleNamespace(
+        status_code=status_code,
+        headers=headers or {},
+        raise_for_status=raise_for_status,
+        json=lambda: {"content": [{"type": "text", "text": text}]},
+    )
+
+
+@pytest.fixture()
+def no_sleep(monkeypatch):
+    import time
+
+    sleeps = []
+    monkeypatch.setattr(time, "sleep", lambda s: sleeps.append(s))
+    return sleeps
+
+
 @pytest.mark.parametrize(
     ("api_mode", "base_url", "expected_url", "expected_header"),
     [
@@ -104,10 +132,7 @@ def test_anthropic_modes_request_messages_endpoint(
         captured["url"] = url
         captured["json"] = json
         captured["headers"] = headers
-        return SimpleNamespace(
-            raise_for_status=lambda: None,
-            json=lambda: {"content": [{"type": "text", "text": "Anthropic summary"}]},
-        )
+        return _anthropic_ok_response()
 
     monkeypatch.setattr(httpx, "post", fake_post)
     client = SimpleNamespace(api_key="sk-ant-test", base_url=base_url)
@@ -122,6 +147,84 @@ def test_anthropic_modes_request_messages_endpoint(
     assert captured["headers"]["anthropic-version"] == "2023-06-01"
     assert "system" in captured["json"]
     assert all(m["role"] != "system" for m in captured["json"]["messages"])
+
+
+def test_anthropic_retries_on_retryable_status(llm_params, monkeypatch, no_sleep):
+    from types import SimpleNamespace
+    import httpx
+
+    responses = [
+        _anthropic_ok_response(status_code=529),
+        _anthropic_ok_response(status_code=429, headers={"retry-after": "3"}),
+        _anthropic_ok_response("third time lucky"),
+    ]
+    monkeypatch.setattr(httpx, "post", lambda *a, **kw: responses.pop(0))
+    client = SimpleNamespace(api_key="k", base_url="https://api.anthropic.com/v1")
+    llm_params["api_mode"] = "anthropic"
+
+    assert make_sample_paper().generate_tldr(client, llm_params) == "third time lucky"
+    assert responses == []
+    assert no_sleep == [1.0, 3.0]
+
+
+def test_anthropic_retries_on_transport_error(llm_params, monkeypatch, no_sleep):
+    from types import SimpleNamespace
+    import httpx
+
+    calls = []
+
+    def flaky_post(*a, **kw):
+        calls.append(1)
+        if len(calls) == 1:
+            raise httpx.ReadTimeout("timed out")
+        return _anthropic_ok_response("recovered")
+
+    monkeypatch.setattr(httpx, "post", flaky_post)
+    client = SimpleNamespace(api_key="k", base_url="https://api.anthropic.com")
+    llm_params["api_mode"] = "anthropic"
+
+    assert make_sample_paper().generate_tldr(client, llm_params) == "recovered"
+    assert len(calls) == 2
+
+
+def test_anthropic_gives_up_after_max_retries(llm_params, monkeypatch, no_sleep):
+    from types import SimpleNamespace
+    import httpx
+
+    calls = []
+
+    def always_503(*a, **kw):
+        calls.append(1)
+        return _anthropic_ok_response(status_code=503)
+
+    monkeypatch.setattr(httpx, "post", always_503)
+    client = SimpleNamespace(api_key="k", base_url="https://api.anthropic.com")
+    llm_params["api_mode"] = "anthropic"
+    paper = make_sample_paper()
+
+    # generate_tldr swallows the error and falls back to the abstract
+    assert paper.generate_tldr(client, llm_params) == paper.abstract
+    assert len(calls) == 3  # 1 attempt + ANTHROPIC_MAX_RETRIES
+
+
+def test_anthropic_does_not_retry_client_errors(llm_params, monkeypatch, no_sleep):
+    from types import SimpleNamespace
+    import httpx
+
+    calls = []
+
+    def unauthorized(*a, **kw):
+        calls.append(1)
+        return _anthropic_ok_response(status_code=401)
+
+    monkeypatch.setattr(httpx, "post", unauthorized)
+    client = SimpleNamespace(api_key="bad", base_url="https://api.anthropic.com")
+    llm_params["api_mode"] = "anthropic"
+    paper = make_sample_paper()
+
+    assert paper.generate_tldr(client, llm_params) == paper.abstract
+    assert len(calls) == 1
+    assert no_sleep == []
 
 
 # ---------------------------------------------------------------------------

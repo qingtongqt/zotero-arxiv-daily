@@ -2,12 +2,30 @@ from dataclasses import dataclass
 from typing import Optional, TypeVar
 from datetime import datetime
 import re
+import time
 import httpx
 import tiktoken
 from openai import OpenAI
 from loguru import logger
 import json
 RawPaperItem = TypeVar('RawPaperItem')
+
+
+ANTHROPIC_MAX_RETRIES = 2
+# 408 timeout, 409 conflict, 429 rate limit, 5xx server errors (529 = Anthropic overloaded).
+_ANTHROPIC_RETRYABLE_STATUS = {408, 409, 429, 500, 502, 503, 504, 529}
+
+
+def _anthropic_retry_delay(attempt: int, response=None) -> float:
+    """Exponential backoff (1s, 2s, ...), honoring a numeric Retry-After header when present."""
+    if response is not None:
+        retry_after = response.headers.get("retry-after")
+        if retry_after:
+            try:
+                return min(max(float(retry_after), 0.0), 60.0)
+            except ValueError:
+                pass
+    return min(2.0 ** attempt, 30.0)
 
 
 def _request_anthropic(
@@ -42,14 +60,30 @@ def _request_anthropic(
     else:
         headers["x-api-key"] = api_key
 
-    response = httpx.post(endpoint, json=payload, headers=headers, timeout=60.0)
-    response.raise_for_status()
-    data = response.json()
-    return "".join(
-        block.get("text", "")
-        for block in data.get("content", [])
-        if block.get("type") == "text"
-    )
+    for attempt in range(ANTHROPIC_MAX_RETRIES + 1):
+        try:
+            response = httpx.post(endpoint, json=payload, headers=headers, timeout=60.0)
+        except httpx.TransportError as e:
+            if attempt >= ANTHROPIC_MAX_RETRIES:
+                raise
+            delay = _anthropic_retry_delay(attempt)
+            logger.debug(f"Anthropic request failed ({e!r}); retrying in {delay:.1f}s")
+            time.sleep(delay)
+            continue
+
+        if response.status_code in _ANTHROPIC_RETRYABLE_STATUS and attempt < ANTHROPIC_MAX_RETRIES:
+            delay = _anthropic_retry_delay(attempt, response)
+            logger.debug(f"Anthropic request returned HTTP {response.status_code}; retrying in {delay:.1f}s")
+            time.sleep(delay)
+            continue
+
+        response.raise_for_status()
+        data = response.json()
+        return "".join(
+            block.get("text", "")
+            for block in data.get("content", [])
+            if block.get("type") == "text"
+        )
 
 
 def _request_llm(openai_client: OpenAI, llm_params: dict, messages: list[dict]) -> str:
