@@ -27,7 +27,7 @@ llm:
   api:
     key: ??? # API Key of your LLM API. Example: sk-xxx
     base_url: ??? # API URL of your LLM API. Example: https://api.openai.com/v1
-  api_mode: chat_completion # The LLM API to use. Options: chat_completion or response.
+  api_mode: chat_completion # The LLM API to use. Options: chat_completion, response, anthropic, or anthropic_bearer.
   generation_kwargs:
   # Arguments for the selected LLM API.
     max_tokens: 16384

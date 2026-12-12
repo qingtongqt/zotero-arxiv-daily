@@ -2,11 +2,88 @@ from dataclasses import dataclass
 from typing import Optional, TypeVar
 from datetime import datetime
 import re
+import time
+import httpx
 import tiktoken
 from openai import OpenAI
 from loguru import logger
 import json
 RawPaperItem = TypeVar('RawPaperItem')
+
+
+ANTHROPIC_MAX_RETRIES = 2
+# 408 timeout, 409 conflict, 429 rate limit, 5xx server errors (529 = Anthropic overloaded).
+_ANTHROPIC_RETRYABLE_STATUS = {408, 409, 429, 500, 502, 503, 504, 529}
+
+
+def _anthropic_retry_delay(attempt: int, response=None) -> float:
+    """Exponential backoff (1s, 2s, ...), honoring a numeric Retry-After header when present."""
+    if response is not None:
+        retry_after = response.headers.get("retry-after")
+        if retry_after:
+            try:
+                return min(max(float(retry_after), 0.0), 60.0)
+            except ValueError:
+                pass
+    return min(2.0 ** attempt, 30.0)
+
+
+def _request_anthropic(
+    openai_client: OpenAI,
+    generation_kwargs: dict,
+    messages: list[dict],
+    use_bearer: bool = False,
+) -> str:
+    """Call an Anthropic /v1/messages endpoint using either x-api-key or Bearer auth."""
+    base_url = str(getattr(openai_client, "base_url", "") or "https://api.anthropic.com").rstrip("/")
+    endpoint = f"{base_url}/messages" if base_url.endswith("/v1") else f"{base_url}/v1/messages"
+
+    system_parts = [m["content"] for m in messages if m.get("role") == "system" and m.get("content")]
+    chat_messages = [
+        {"role": m["role"], "content": m["content"]}
+        for m in messages
+        if m.get("role") != "system"
+    ]
+
+    payload = {"messages": chat_messages, **generation_kwargs}
+    payload.setdefault("max_tokens", 4096)
+    if system_parts:
+        payload["system"] = "\n\n".join(system_parts)
+
+    api_key = getattr(openai_client, "api_key", "") or ""
+    headers = {
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+    }
+    if use_bearer:
+        headers["authorization"] = f"Bearer {api_key}"
+    else:
+        headers["x-api-key"] = api_key
+
+    for attempt in range(ANTHROPIC_MAX_RETRIES + 1):
+        try:
+            response = httpx.post(endpoint, json=payload, headers=headers, timeout=60.0)
+        except httpx.TransportError as e:
+            if attempt >= ANTHROPIC_MAX_RETRIES:
+                raise
+            delay = _anthropic_retry_delay(attempt)
+            logger.debug(f"Anthropic request failed ({e!r}); retrying in {delay:.1f}s")
+            time.sleep(delay)
+            continue
+
+        if response.status_code in _ANTHROPIC_RETRYABLE_STATUS and attempt < ANTHROPIC_MAX_RETRIES:
+            delay = _anthropic_retry_delay(attempt, response)
+            logger.debug(f"Anthropic request returned HTTP {response.status_code}; retrying in {delay:.1f}s")
+            time.sleep(delay)
+            continue
+
+        response.raise_for_status()
+        data = response.json()
+        return "".join(
+            block.get("text", "")
+            for block in data.get("content", [])
+            if block.get("type") == "text"
+        )
 
 
 def _request_llm(openai_client: OpenAI, llm_params: dict, messages: list[dict]) -> str:
@@ -30,9 +107,17 @@ def _request_llm(openai_client: OpenAI, llm_params: dict, messages: list[dict]) 
         )
         return response.output_text
 
+    if api_mode in ("anthropic", "anthropic_bearer"):
+        return _request_anthropic(
+            openai_client,
+            generation_kwargs,
+            messages,
+            use_bearer=(api_mode == "anthropic_bearer"),
+        )
+
     raise ValueError(
         f"Unsupported llm.api_mode: {api_mode}. "
-        "Expected 'chat_completion' or 'response'."
+        "Expected 'chat_completion', 'response', 'anthropic', or 'anthropic_bearer'."
     )
 
 
