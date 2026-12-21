@@ -3,6 +3,7 @@
 import pytest
 
 from tests.canned_responses import make_sample_paper, make_stub_openai_client
+from zotero_arxiv_daily.protocol import _request_llm
 
 
 @pytest.fixture()
@@ -56,6 +57,34 @@ def test_tldr_truncates_long_prompt(llm_params):
     paper = make_sample_paper(full_text="word " * 10000)
     result = paper.generate_tldr(client, llm_params)
     assert result is not None
+
+
+@pytest.mark.parametrize("use_completion_limit", [False, True])
+def test_chat_sends_only_one_token_limit(llm_params, use_completion_limit):
+    client = make_stub_openai_client()
+    create = client.chat.completions.create
+    received = {}
+
+    def capture(**kwargs):
+        received.update(kwargs)
+        return create(**kwargs)
+
+    client.chat.completions.create = capture
+    kwargs = llm_params["generation_kwargs"]
+    if use_completion_limit:
+        kwargs.update(max_completion_tokens=2048, reasoning_effort="low")
+    original = kwargs.copy()
+
+    _request_llm(client, llm_params, [])
+
+    if use_completion_limit:
+        assert "max_tokens" not in received
+        assert received["max_completion_tokens"] == 2048
+        assert received["reasoning_effort"] == "low"
+    else:
+        assert received["max_tokens"] == 16384
+        assert "max_completion_tokens" not in received
+    assert kwargs == original
 
 
 def test_response_mode_maps_max_tokens(llm_params):

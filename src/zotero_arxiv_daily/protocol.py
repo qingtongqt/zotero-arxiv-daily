@@ -91,6 +91,9 @@ def _request_llm(openai_client: OpenAI, llm_params: dict, messages: list[dict]) 
     generation_kwargs = dict(llm_params.get("generation_kwargs", {}))
 
     if api_mode == "chat_completion":
+        # Hydra merges custom settings with the max_tokens default from base.yaml.
+        if "max_completion_tokens" in generation_kwargs:
+            generation_kwargs.pop("max_tokens", None)
         response = openai_client.chat.completions.create(
             messages=messages,
             **generation_kwargs,

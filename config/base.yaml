@@ -32,7 +32,7 @@ llm:
   # Arguments for the selected LLM API.
     max_tokens: 16384
     model: ???
-  language: English # Preferred language for the TL;DR. Example: English
+  language: Simplified Chinese # Preferred language for the TL;DR. Example: English
 
 reranker:
   local:
