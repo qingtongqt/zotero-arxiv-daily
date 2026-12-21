@@ -139,7 +139,12 @@ class Paper:
 
     def _generate_tldr_with_llm(self, openai_client:OpenAI,llm_params:dict) -> str:
         lang = llm_params.get('language', 'English')
-        prompt = f"Given the following information of a paper, generate a one-sentence TLDR summary in {lang}:\n\n"
+        prompt = (
+            f"Based on the paper below, answer these three questions concisely in {lang}:\n"
+            "Motivation: What problem does the paper address, and why does it matter?\n"
+            "Core Idea: What is the key insight behind the approach?\n"
+            "Method: How do the authors put this idea into practice?\n\n"
+        )
         if self.title:
             prompt += f"Title:\n {self.title}\n\n"
 
